@@ -97,6 +97,9 @@ dependency_check:
   needs: []
   # La primera ejecucion descarga la base del NVD; luego queda en cache.
   timeout: 90m
+  variables:
+    # Memoria suficiente para procesar la base completa del NVD en H2.
+    JAVA_OPTS: "-Xmx4g"
   cache:
     key: dependency-check-data
     paths:
@@ -111,6 +114,8 @@ dependency_check:
       --enableExperimental
       --disableOssIndex
       --nvdApiKey "$NVD_API_KEY"
+      --nvdApiDelay 2000
+      --nvdMaxRetryCount 10
       --data "$CI_PROJECT_DIR/.dependency-check-data"
       --failOnCVSS 7
       --format HTML
