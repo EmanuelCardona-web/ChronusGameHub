@@ -117,6 +117,7 @@ dependency_check:
       --nvdApiDelay 2000
       --nvdMaxRetryCount 10
       --data "$CI_PROJECT_DIR/.dependency-check-data"
+      --suppression dependency-check-suppressions.xml
       --failOnCVSS 7
       --format HTML
       --format JSON
