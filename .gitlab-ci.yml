@@ -102,6 +102,7 @@ dependency_check:
     paths:
       - .dependency-check-data
   script:
+    - mkdir -p dependency-check-report
     - >
       /usr/share/dependency-check/bin/dependency-check.sh
       --project "ChronusGameHub"
