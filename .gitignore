@@ -30,6 +30,16 @@ htmlcov/
 # SonarQube scanner working directory
 .scannerwork/
 
+# CI reports and caches
+.cache/
+.dependency-check-data/
+dependency-check-report/
+coverage-html/
+coverage.xml
+report.xml
+bandit-report.*
+gitleaks-report.json
+
 # Operating system files
 .DS_Store
 Thumbs.db

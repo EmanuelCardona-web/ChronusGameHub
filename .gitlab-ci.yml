@@ -1,0 +1,151 @@
+# ---------------------------------------------------------------------------
+# ChronusGameHub - Pipeline de validaciones DevSecOps
+#
+# Se ejecuta en cada Merge Request del flujo de ramas:
+#   feature/* -> Develop -> Integration -> main
+# y en cada push a Develop, Integration y main.
+#
+# Validaciones (si cualquiera falla, el MR no se puede fusionar):
+#   unit_tests         Pruebas unitarias + cobertura minima (pytest-cov)
+#   sast_bandit        Analisis estatico de seguridad del codigo (SAST)
+#   dependency_check   Vulnerabilidades en dependencias (OWASP Dependency-Check)
+#   secret_detection   Secretos o credenciales expuestas (Gitleaks)
+#
+# Variable CI/CD requerida: NVD_API_KEY (Masked, sin "Protect variable" para
+# que este disponible en los MR de ramas feature).
+# ---------------------------------------------------------------------------
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    # Evita pipelines duplicados cuando la rama ya tiene un MR abierto.
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_BRANCH =~ /^(Develop|Integration|main)$/
+
+stages:
+  - test
+  - security
+
+variables:
+  PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+  # Umbral minimo de cobertura definido por el equipo.
+  COVERAGE_MIN: "80"
+
+default:
+  interruptible: true
+
+# (c) Pruebas unitarias y cobertura -----------------------------------------
+unit_tests:
+  stage: test
+  image: python:3.13-slim
+  cache:
+    key: pip-unit-tests
+    paths:
+      - .cache/pip
+  script:
+    - pip install -r requirements-dev.txt
+    - >
+      pytest
+      --junitxml=report.xml
+      --cov
+      --cov-report=term
+      --cov-report=xml:coverage.xml
+      --cov-report=html:coverage-html
+      --cov-fail-under=$COVERAGE_MIN
+  coverage: '/^TOTAL.+?(\d+(?:\.\d+)?)%$/'
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - report.xml
+      - coverage.xml
+      - coverage-html/
+    reports:
+      junit: report.xml
+      coverage_report:
+        coverage_format: cobertura
+        path: coverage.xml
+
+# (a) SAST: analisis estatico de seguridad ----------------------------------
+sast_bandit:
+  stage: security
+  image: python:3.13-slim
+  needs: []
+  variables:
+    BANDIT_EXCLUDE: "./tests,./.cache,./.venv"
+  script:
+    - pip install bandit==1.9.4
+    # Reportes completos (todas las severidades) para la evidencia.
+    - bandit -r . -x "$BANDIT_EXCLUDE" -f html -o bandit-report.html --exit-zero
+    - bandit -r . -x "$BANDIT_EXCLUDE" -f json -o bandit-report.json --exit-zero
+    # Compuerta: falla con hallazgos de severidad media o alta.
+    - bandit -r . -x "$BANDIT_EXCLUDE" --severity-level medium --confidence-level medium
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - bandit-report.html
+      - bandit-report.json
+
+# (b) Dependencias: OWASP Dependency-Check (OWASP Top 10 - A06) -------------
+dependency_check:
+  stage: security
+  image:
+    name: owasp/dependency-check:12.2.2
+    entrypoint: [""]
+  needs: []
+  # La primera ejecucion descarga la base del NVD; luego queda en cache.
+  timeout: 90m
+  variables:
+    # Memoria suficiente para procesar la base completa del NVD en H2.
+    JAVA_OPTS: "-Xmx4g"
+  cache:
+    key: dependency-check-data
+    paths:
+      - .dependency-check-data
+  script:
+    - mkdir -p dependency-check-report
+    - >
+      /usr/share/dependency-check/bin/dependency-check.sh
+      --project "ChronusGameHub"
+      --scan requirements.txt
+      --scan requirements-dev.txt
+      --enableExperimental
+      --disableOssIndex
+      --nvdApiKey "$NVD_API_KEY"
+      --nvdApiDelay 2000
+      --nvdMaxRetryCount 10
+      --data "$CI_PROJECT_DIR/.dependency-check-data"
+      --suppression dependency-check-suppressions.xml
+      --failOnCVSS 7
+      --format HTML
+      --format JSON
+      --format JUNIT
+      --out dependency-check-report
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - dependency-check-report/
+    reports:
+      junit: dependency-check-report/dependency-check-junit.xml
+
+# (d) Deteccion de secretos -------------------------------------------------
+secret_detection:
+  stage: security
+  image:
+    name: zricethezav/gitleaks:v8.30.1
+    entrypoint: [""]
+  needs: []
+  variables:
+    # Historial completo: los secretos pueden estar en commits anteriores.
+    GIT_DEPTH: 0
+  script:
+    - git config --global --add safe.directory "$CI_PROJECT_DIR"
+    - gitleaks git . --redact --verbose --report-format json --report-path gitleaks-report.json
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - gitleaks-report.json
