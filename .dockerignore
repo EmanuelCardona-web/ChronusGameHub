@@ -1,0 +1,32 @@
+# Control de versiones y CI
+.git
+.github
+.gitlab-ci.yml
+
+# Credenciales locales: nunca dentro de la imagen
+.env
+.env.*
+
+# Entornos, pruebas y reportes
+.venv
+venv
+env
+__pycache__
+*.py[cod]
+tests
+.pytest_cache
+.coverage
+coverage.xml
+coverage-html
+report.xml
+.cache
+.dependency-check-data
+dependency-check-report
+bandit-report.*
+gitleaks-report.json
+.scannerwork
+
+# Material local que no pertenece a la aplicación
+Capturas
+*.pdf
+*.docx

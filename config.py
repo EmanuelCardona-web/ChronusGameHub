@@ -32,6 +32,9 @@ class Config:
     # --- Flask ---
     SECRET_KEY = _required("SECRET_KEY")
     DEBUG = _bool("FLASK_DEBUG")
+    # true solo cuando la app corre detrás de un proxy HTTPS (p. ej. Render):
+    # confía en las cabeceras X-Forwarded-* para generar URLs https correctas.
+    BEHIND_PROXY = _bool("BEHIND_PROXY")
     SQLALCHEMY_TRACK_MODIFICATIONS = False
 
     # --- Sesión y cookies ---
