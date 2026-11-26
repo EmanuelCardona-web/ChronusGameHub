@@ -1,18 +1,23 @@
 # ---------------------------------------------------------------------------
-# ChronusGameHub - Pipeline de validaciones DevSecOps
+# ChronusGameHub - Pipeline CI/CD DevSecOps
 #
-# Se ejecuta en cada Merge Request del flujo de ramas:
-#   feature/* -> Develop -> Integration -> main
-# y en cada push a Develop, Integration y main.
+# Disparador: cada commit (push) a cualquier rama y cada Merge Request del
+# flujo feature/* -> Develop -> Integration -> main.
 #
-# Validaciones (si cualquiera falla, el MR no se puede fusionar):
+# Validaciones (si cualquiera falla, el pipeline falla y el MR no se fusiona):
 #   unit_tests         Pruebas unitarias + cobertura minima (pytest-cov)
 #   sast_bandit        Analisis estatico de seguridad del codigo (SAST)
 #   dependency_check   Vulnerabilidades en dependencias (OWASP Dependency-Check)
 #   secret_detection   Secretos o credenciales expuestas (Gitleaks)
 #
-# Variable CI/CD requerida: NVD_API_KEY (Masked, sin "Protect variable" para
-# que este disponible en los MR de ramas feature).
+# Despliegue (solo en main y solo si las 4 validaciones pasan):
+#   deploy_render      Dispara el despliegue en Render (Deploy Hook)
+#
+# Variables CI/CD requeridas:
+#   NVD_API_KEY        Masked, sin "Protect variable" (se usa en ramas feature)
+#   RENDER_SERVICE_ID  Protected (solo main)
+#   RENDER_DEPLOY_KEY  Protected + Masked (solo main)
+#   RENDER_APP_URL     URL publica de la aplicacion en Render
 # ---------------------------------------------------------------------------
 
 workflow:
@@ -21,11 +26,13 @@ workflow:
     # Evita pipelines duplicados cuando la rama ya tiene un MR abierto.
     - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
       when: never
-    - if: $CI_COMMIT_BRANCH =~ /^(Develop|Integration|main)$/
+    # Cualquier otro commit a cualquier rama dispara el pipeline.
+    - if: $CI_COMMIT_BRANCH
 
 stages:
   - test
   - security
+  - deploy
 
 variables:
   PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
@@ -149,3 +156,26 @@ secret_detection:
     expire_in: 30 days
     paths:
       - gitleaks-report.json
+
+# CD: despliegue continuo en Render ----------------------------------------
+deploy_render:
+  stage: deploy
+  image: curlimages/curl:8.23.0
+  # Solo se despliega si las cuatro validaciones terminaron con exito.
+  needs:
+    - unit_tests
+    - sast_bandit
+    - dependency_check
+    - secret_detection
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push"
+  # Evita dos despliegues simultaneos a produccion.
+  resource_group: production
+  environment:
+    name: production
+    url: $RENDER_APP_URL
+  script:
+    - >
+      curl --fail --silent --show-error -X POST
+      "https://api.render.com/deploy/${RENDER_SERVICE_ID}?key=${RENDER_DEPLOY_KEY}"
+    - echo "Despliegue solicitado en Render para el commit $CI_COMMIT_SHORT_SHA"
