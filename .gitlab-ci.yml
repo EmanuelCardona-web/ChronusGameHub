@@ -169,6 +169,8 @@ deploy_render:
     - secret_detection
   rules:
     - if: $CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push"
+  # Un despliegue en curso no se cancela aunque llegue un pipeline mas nuevo.
+  interruptible: false
   # Evita dos despliegues simultaneos a produccion.
   resource_group: production
   environment:
