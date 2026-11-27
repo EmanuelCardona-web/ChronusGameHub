@@ -1,7 +1,37 @@
 """Pruebas de las vistas generales y los manejadores de error de la aplicación."""
 
+from urllib.parse import parse_qs, urlparse
+
+from werkzeug.middleware.proxy_fix import ProxyFix
+
+from app import create_app
+from config import Config
 from models import db, EstadoLicencia
 from tests.conftest import crear_licencia, login
+
+
+def test_sin_proxy_no_confia_en_cabeceras_reenviadas(app):
+    assert not isinstance(app.wsgi_app, ProxyFix)
+
+
+def test_detras_de_proxy_genera_urls_https(monkeypatch):
+    monkeypatch.setattr(Config, "BEHIND_PROXY", True)
+    app_proxy = create_app()
+    assert isinstance(app_proxy.wsgi_app, ProxyFix)
+
+    app_proxy.config.update(
+        TESTING=True,
+        WTF_CSRF_ENABLED=False,
+        AUTH0_DOMAIN="tenant.auth0.test",
+        AUTH0_CLIENT_ID="cliente",
+    )
+
+    resp = app_proxy.test_client().post(
+        "/auth/logout",
+        headers={"X-Forwarded-Proto": "https", "X-Forwarded-Host": "chronos.onrender.com"},
+    )
+    return_to = parse_qs(urlparse(resp.headers["Location"]).query)["returnTo"][0]
+    assert return_to == "https://chronos.onrender.com/"
 
 
 def test_inicio_publico(client):

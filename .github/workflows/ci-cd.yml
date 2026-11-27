@@ -1,0 +1,196 @@
+# ---------------------------------------------------------------------------
+# ChronusGameHub - CI/CD en GitHub Actions
+#
+# Disparador: cada commit (push) a cualquier rama y ejecucion manual.
+#
+# CI (si cualquiera falla, el workflow falla):
+#   unit-tests         Pruebas unitarias + cobertura minima (pytest-cov)
+#   sast-bandit        Analisis estatico de seguridad del codigo (SAST)
+#   dependency-check   Vulnerabilidades en dependencias (OWASP Dependency-Check)
+#   secret-detection   Secretos o credenciales expuestas (Gitleaks)
+#
+# CD (solo en main y solo si las 4 validaciones pasan):
+#   deliver-image      Construye y publica la imagen Docker en GitHub
+#                      Container Registry (ghcr.io)
+#
+# Secret requerido: NVD_API_KEY
+# ---------------------------------------------------------------------------
+name: CI/CD
+
+#
+# Los Pull Requests y la revision de codigo se gestionan en GitLab; este
+# repositorio es un espejo, por eso no se usa el evento pull_request (evita
+# ejecuciones duplicadas por commit).
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # En main no se cancela una ejecucion en curso (podria cortar la
+  # publicacion de la imagen); en las demas ramas solo importa la mas reciente.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  PYTHON_VERSION: "3.13"
+  # Umbral minimo de cobertura definido por el equipo.
+  COVERAGE_MIN: "80"
+
+jobs:
+  # (c) Pruebas unitarias y cobertura ---------------------------------------
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - name: Pruebas con cobertura minima
+        run: >
+          pytest
+          --junitxml=report.xml
+          --cov
+          --cov-report=term
+          --cov-report=xml:coverage.xml
+          --cov-report=html:coverage-html
+          --cov-fail-under=${{ env.COVERAGE_MIN }}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: unit-tests-report
+          path: |
+            report.xml
+            coverage.xml
+            coverage-html/
+
+  # (a) SAST: analisis estatico de seguridad --------------------------------
+  sast-bandit:
+    runs-on: ubuntu-latest
+    env:
+      BANDIT_EXCLUDE: "./tests,./.venv"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - run: pip install bandit==1.9.4
+      - name: Reportes completos
+        run: |
+          bandit -r . -x "$BANDIT_EXCLUDE" -f html -o bandit-report.html --exit-zero
+          bandit -r . -x "$BANDIT_EXCLUDE" -f json -o bandit-report.json --exit-zero
+      - name: Compuerta (falla con severidad media o alta)
+        run: bandit -r . -x "$BANDIT_EXCLUDE" --severity-level medium --confidence-level medium
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: bandit-report
+          path: bandit-report.*
+
+  # (b) Dependencias: OWASP Dependency-Check (OWASP Top 10 - A06) -----------
+  dependency-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      # La primera ejecucion descarga la base del NVD; luego se reutiliza.
+      - name: Restaurar base del NVD
+        uses: actions/cache/restore@v6
+        with:
+          path: .dependency-check-data
+          key: dependency-check-data-${{ github.run_id }}
+          restore-keys: dependency-check-data-
+      - name: OWASP Dependency-Check
+        env:
+          NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
+        run: |
+          mkdir -p dependency-check-report .dependency-check-data
+          docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            -e JAVA_OPTS="-Xmx4g" \
+            -v "$PWD:/src" -w /src \
+            owasp/dependency-check:12.2.2 \
+            --project "ChronusGameHub" \
+            --scan requirements.txt \
+            --scan requirements-dev.txt \
+            --enableExperimental \
+            --disableOssIndex \
+            --nvdApiKey "$NVD_API_KEY" \
+            --nvdApiDelay 2000 \
+            --nvdMaxRetryCount 10 \
+            --data /src/.dependency-check-data \
+            --suppression dependency-check-suppressions.xml \
+            --failOnCVSS 7 \
+            --format HTML --format JSON --format JUNIT \
+            --out dependency-check-report
+      # Se guarda aunque el analisis falle, para no descargar el NVD otra vez.
+      - name: Guardar base del NVD
+        if: always()
+        uses: actions/cache/save@v6
+        with:
+          path: .dependency-check-data
+          key: dependency-check-data-${{ github.run_id }}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: dependency-check-report
+          path: dependency-check-report/
+
+  # (d) Deteccion de secretos -----------------------------------------------
+  secret-detection:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Historial completo: los secretos pueden estar en commits anteriores.
+          fetch-depth: 0
+      - name: Gitleaks
+        run: |
+          docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            -v "$PWD:/repo" \
+            zricethezav/gitleaks:v8.30.1 \
+            git /repo --redact --verbose \
+            --report-format json --report-path /repo/gitleaks-report.json
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: gitleaks-report
+          path: gitleaks-report.json
+
+  # CD: entrega continua de la imagen Docker --------------------------------
+  deliver-image:
+    # Solo se publica si las cuatro validaciones terminaron con exito.
+    needs: [unit-tests, sast-bandit, dependency-check, secret-detection]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=sha
+            type=raw,value=latest
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
