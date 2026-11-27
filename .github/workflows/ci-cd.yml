@@ -1,8 +1,7 @@
 # ---------------------------------------------------------------------------
 # ChronusGameHub - CI/CD en GitHub Actions
 #
-# Disparador: cada commit (push) a cualquier rama, cada pull request y
-# ejecucion manual.
+# Disparador: cada commit (push) a cualquier rama y ejecucion manual.
 #
 # CI (si cualquiera falla, el workflow falla):
 #   unit-tests         Pruebas unitarias + cobertura minima (pytest-cov)
@@ -18,10 +17,13 @@
 # ---------------------------------------------------------------------------
 name: CI/CD
 
+#
+# Los Pull Requests y la revision de codigo se gestionan en GitLab; este
+# repositorio es un espejo, por eso no se usa el evento pull_request (evita
+# ejecuciones duplicadas por commit).
 on:
   push:
     branches: ["**"]
-  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -29,7 +31,9 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # En main no se cancela una ejecucion en curso (podria cortar la
+  # publicacion de la imagen); en las demas ramas solo importa la mas reciente.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   PYTHON_VERSION: "3.13"
