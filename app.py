@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 from flask import Flask, flash, g, jsonify, redirect, render_template, request, url_for
 from flask_wtf.csrf import CSRFError, CSRFProtect
 from sqlalchemy import func
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 from config import Config
 from models import db, Usuario, LicenciaJuego, EstadoLicencia
@@ -28,6 +29,8 @@ def create_app():
     app = Flask(__name__)
     app.config.from_object(Config)
     csrf.init_app(app)
+    if app.config["BEHIND_PROXY"]:
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 
     db.init_app(app)
     init_security(app)
